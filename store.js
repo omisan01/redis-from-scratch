@@ -1,4 +1,9 @@
 const data = new Map();
+const expiring = new Set()
+
+const BUDGET_MS = 25;
+const SAMPLE_SIZE = 20;
+const REPEAT_THRESHOLD = 0.25;
 
 const set = (key, value, expiry = null) => {
     let expiresAt = null;
@@ -15,21 +20,23 @@ const set = (key, value, expiry = null) => {
         expiresAt: expiresAt
     }
     data.set(key, valueObject)
+    if (expiresAt !== null) {
+        expiring.add(key)
+    } else {
+        expiring.delete(key)
+    };
 }
 
-const get = (key) => {
-    const validEntry = getValidEntry(key)
-    return validEntry
-}
+const get = (key) => getValidEntry(key)
+
 
 const del = (key) => {
+    expiring.delete(key)
     return data.delete(key)
 }
 
-const exists = (key) => {
-    const validEntry = getValidEntry(key);
-    return validEntry ? true : false
-}
+const exists = (key) => getValidEntry(key) !== null
+
 
 const keys = () => {
     const validKeys = []
@@ -42,15 +49,12 @@ const keys = () => {
 }
 
 const dbSize = () => {
-    for (let key of data.keys()) {
-        getValidEntry(key)
-    }
     return data.size
 }
 
 const getValidEntry = (key) => {
-    if (!data.has(key)) return null;
     const entry = data.get(key);
+    if (!entry) return null;
 
     if (entry.expiresAt !== null && Date.now() >= entry.expiresAt) {
         del(key);
@@ -60,42 +64,79 @@ const getValidEntry = (key) => {
     return entry
 }
 
-const expire = (key, seconds) => {
-    const validEntry = get(key);
-    if (!validEntry) return 0
-    validEntry.expiresAt = Date.now() + seconds * 1000
+const setExpiryMS = (key, ms) => {
+    const entry = getValidEntry(key);
+    if (!entry) return 0;
+    if (ms <= 0) {
+        del(key);
+        return 1
+    };
+    entry.expiresAt = Date.now() + ms;
+    expiring.add(key)
     return 1
+}
+
+const expire = (key, seconds) => setExpiryMS(key, seconds * 1000)
+
+const pexpire = (key, milliseconds) => setExpiryMS(key, milliseconds)
+
+const pttl = (key) => {
+    const validEntry = getValidEntry(key);
+    if (!validEntry) return -2;
+    if (validEntry.expiresAt === null) return -1;
+    return validEntry.expiresAt - Date.now()
 }
 
 const ttl = (key) => {
-    const validEntry = get(key);
-    if (!validEntry) return -2;
-    if (validEntry.expiresAt === null) return -1;
-    const remainingTime = validEntry.expiresAt - Date.now()
-    return Math.floor(remainingTime / 1000)
+    const ms = pttl(key);
+    if (ms < 0) return ms;
+    return Math.floor(ms / 1000)
 }
+
 
 const persist = (key) => {
-    const validEntry = get(key);
+    const validEntry = getValidEntry(key);
     if (!validEntry || validEntry.expiresAt === null) return 0;
     validEntry.expiresAt = null;
+    expiring.delete(key)
     return 1
 }
 
-const pexpire = (key, milliseconds) => {
-    const validEntry = get(key);
-    if (!validEntry) return 0
-    validEntry.expiresAt = Date.now() + milliseconds
-    return 1
+let iterator = expiring.values();
+
+const activeExpireCycle = () => {
+    const start = performance.now();
+
+    while (true) {
+        let sampled = 0;
+        let expired = 0;
+        for (let i = 0; i < SAMPLE_SIZE; i++) {
+            const result = iterator.next();
+            if (result.done) {
+                iterator = expiring.values()
+                break;
+            }
+            sampled++;
+
+            if (getValidEntry(result.value) === null) expired++;
+        }
+        if (sampled === 0) break;
+        if (expired / sampled <= REPEAT_THRESHOLD) break;
+        if (performance.now() - start >= BUDGET_MS) break;
+    }
+    return performance.now() - start
+
 }
 
-const pttl = (key) => {
-    const validEntry = get(key);
-    if (!validEntry) return -2;
-    if (validEntry.expiresAt === null) return -1;
-    const remainingTime = validEntry.expiresAt - Date.now()
-    return remainingTime
+const activeExpireTimer = setInterval(activeExpireCycle, 100)
+
+
+
+activeExpireTimer.unref()
+module.exports = {
+    set, get, del, exists, keys, dbSize, getValidEntry, expire, ttl, persist, pexpire, pttl, getRawSize: () => data.size,
+    getActiveExpireSize: () => expiring.size,
+    activeExpireCycle
 }
 
 
-module.exports = { set, get, del, exists, keys, dbSize, getValidEntry, expire, ttl, persist, pexpire, pttl }
