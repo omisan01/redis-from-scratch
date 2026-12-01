@@ -11,6 +11,7 @@ const ttlHandler = require("./ttl")
 const pttlHandler = require("./pttl")
 const pexpireHandler = require("./pexpire")
 const persistHandler = require("./persist")
+const store = require("../store");
 
 
 const commands = {
@@ -24,7 +25,33 @@ const commands = {
     },
     SET: {
         handler: setHandler,
-        arity: [2, 4]
+        arity: [2, 4],
+        write: true,
+        toAOF: (args) => {
+            if (args.length === 3) {
+                return args
+            }
+            if (args.length === 5) {
+                const key = args[1].toString("utf8")
+                const entry = store.getValidEntry(key);
+
+                if (!entry) {
+                    return ["DEL", args[1]]
+                }
+                if (entry.expiresAt === null) {
+                    throw new Error("Expected SET expiry but found no expiration");
+                }
+
+                return [
+                    "SET",
+                    args[1],
+                    entry.value,
+                    "PXAT",
+                    String(entry.expiresAt)
+                ]
+            }
+            throw new Error("Unsupported SET arguments for AOF serialization");
+        }
     },
     GET: {
         handler: getHandler,
@@ -32,7 +59,8 @@ const commands = {
     },
     DEL: {
         handler: deleteHandler,
-        arity: [1, 1]
+        arity: [1, 1],
+        write: true
     },
     EXISTS: {
         handler: existsHandler,
@@ -48,7 +76,25 @@ const commands = {
     },
     EXPIRE: {
         handler: expireHandler,
-        arity: [2, 2]
+        arity: [2, 2],
+        write: true,
+        toAOF: (args, response) => {
+            const key = args[1].toString("utf8");
+            if (response.value === 0) return null;
+            const entry = store.getValidEntry(key);
+
+            if (!entry) {
+                return ["DEL", args[1]]
+            }
+            if (entry.expiresAt === null) {
+                throw new Error("Expected expiration after PEXPIRE");
+            }
+            return [
+                "PEXPIREAT",
+                args[1],
+                String(entry.expiresAt)
+            ]
+        }
     },
     TTL: {
         handler: ttlHandler,
@@ -60,11 +106,55 @@ const commands = {
     },
     PEXPIRE: {
         handler: pexpireHandler,
-        arity: [2, 2]
+        arity: [2, 2],
+        write: true,
+        toAOF: (args, response) => {
+            const key = args[1].toString("utf8");
+            if (response.value === 0) return null;
+            const entry = store.getValidEntry(key);
+
+            if (!entry) {
+                return ["DEL", args[1]]
+            }
+
+
+
+            return [
+                "PEXPIREAT",
+                args[1],
+                String(entry.expiresAt)
+            ]
+        }
+    },
+    PEXPIREAT: {
+        arity: [2, 2],
+        write: true,
+        handler: (args) => {
+            const key = args[0].toString("utf8")
+            const timestampStr = args[1].toString("utf8");
+
+            if (!/^\d+$/.test(timestampStr)) {
+                throw new Error("Invalid timestamp");
+            }
+
+            const timestamp = Number(timestampStr);
+
+            if (!Number.isSafeInteger(timestamp)) {
+                throw new Error("Invalid timestamp");
+            }
+            const response = store.pexpireAt(key, timestamp);
+
+            return {
+                type: "integer",
+                value: response
+            }
+
+        }
     },
     PERSIST: {
         handler: persistHandler,
-        arity: [1, 1]
+        arity: [1, 1],
+        write: true
     }
 }
 

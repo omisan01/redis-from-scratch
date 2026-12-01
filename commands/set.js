@@ -7,7 +7,7 @@ const setHandler = (commandArgs) => {
     else if (commandArgs.length === 4) {
         const unit = commandArgs[2].toString("utf8").toLowerCase();
         const expiry = commandArgs[3].toString("utf8")
-        if (unit === "px" || unit === "ex") {
+        if (unit === "px" || unit === "ex" || unit === "pxat") {
             if (!/^\d+$/.test(expiry.trim())) {
                 return {
                     type: "error",
@@ -15,7 +15,7 @@ const setHandler = (commandArgs) => {
                 }
             }
 
-            if (Number(expiry) <= 0) {
+            if (unit !== "pxat" && Number(expiry) <= 0) {
                 return {
                     type: "error",
                     value: "Expiry must be greater than zero"

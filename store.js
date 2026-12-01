@@ -12,8 +12,16 @@ const set = (key, value, expiry = null) => {
             expiresAt = Date.now() + expiry.value * 1000;
         } else if (expiry.unit === "px") {
             expiresAt = Date.now() + expiry.value;
+        } else if (expiry.unit === "pxat") {
+            expiresAt = expiry.value
         }
     }
+
+    if (expiresAt !== null && Date.now() >= expiresAt) {
+        del(key);
+        return;
+    }
+
     const valueObject = {
         type: "string",
         value,
@@ -80,6 +88,22 @@ const expire = (key, seconds) => setExpiryMS(key, seconds * 1000)
 
 const pexpire = (key, milliseconds) => setExpiryMS(key, milliseconds)
 
+const pexpireAt = (key, timestamp) => {
+    if (!Number.isSafeInteger(timestamp) || timestamp < 0) {
+        throw new Error("Invalid timestamp");
+    }
+    const entry = getValidEntry(key);
+    if (!entry) return 0;
+    if (timestamp <= Date.now()) {
+        del(key)
+        return 1
+    }
+    entry.expiresAt = timestamp;
+    expiring.add(key)
+    return 1
+
+}
+
 const pttl = (key) => {
     const validEntry = getValidEntry(key);
     if (!validEntry) return -2;
@@ -136,7 +160,7 @@ activeExpireTimer.unref()
 module.exports = {
     set, get, del, exists, keys, dbSize, getValidEntry, expire, ttl, persist, pexpire, pttl, getRawSize: () => data.size,
     getActiveExpireSize: () => expiring.size,
-    activeExpireCycle
+    activeExpireCycle, pexpireAt
 }
 
 
