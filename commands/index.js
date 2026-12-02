@@ -60,7 +60,11 @@ const commands = {
     DEL: {
         handler: deleteHandler,
         arity: [1, 1],
-        write: true
+        write: true,
+        toAOF: (args, response) => {
+            if (response.value === 0) return null;
+            return args
+        }
     },
     EXISTS: {
         handler: existsHandler,
@@ -87,7 +91,7 @@ const commands = {
                 return ["DEL", args[1]]
             }
             if (entry.expiresAt === null) {
-                throw new Error("Expected expiration after PEXPIRE");
+                throw new Error("Expected expiration after EXPIRE");
             }
             return [
                 "PEXPIREAT",
@@ -117,7 +121,9 @@ const commands = {
                 return ["DEL", args[1]]
             }
 
-
+            if (entry.expiresAt === null) {
+                throw new Error("Expected expiration after PEXPIRE");
+            }
 
             return [
                 "PEXPIREAT",
@@ -134,13 +140,19 @@ const commands = {
             const timestampStr = args[1].toString("utf8");
 
             if (!/^\d+$/.test(timestampStr)) {
-                throw new Error("Invalid timestamp");
+                return {
+                    type: "error",
+                    value: "Invalid timestamp"
+                };
             }
 
             const timestamp = Number(timestampStr);
 
             if (!Number.isSafeInteger(timestamp)) {
-                throw new Error("Invalid timestamp");
+                return {
+                    type: "error",
+                    value: "Invalid timestamp"
+                };
             }
             const response = store.pexpireAt(key, timestamp);
 
@@ -154,7 +166,11 @@ const commands = {
     PERSIST: {
         handler: persistHandler,
         arity: [1, 1],
-        write: true
+        write: true,
+        toAOF: (args, response) => {
+            if (response.value === 0) return null;
+            return args
+        }
     }
 }
 

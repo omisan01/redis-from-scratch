@@ -1,9 +1,11 @@
 const net = require("net");
 const { parseResp, encodeResp } = require("./resp")
 const commands = require("./commands/index");
-const { init, append, replay } = require("./persistence/aof");
+const { init, append, replay, close: aofClose } = require("./persistence/aof");
 
 const PORT = 6379
+const sockets = new Set();
+let shuttingDown = false;
 
 const executeCommand = (args, isReplay = false) => {
     if (args.length === 0) return {
@@ -48,10 +50,10 @@ const executeCommand = (args, isReplay = false) => {
 }
 
 const server = net.createServer((socket) => {
+    sockets.add(socket)
     let incomingBuffer = Buffer.alloc(0)
     let isProcessing = false;
     let isClosed = false;
-    console.log("Client connected")
 
     socket.on("data", (data) => {
         if (isClosed) return;
@@ -118,6 +120,7 @@ const server = net.createServer((socket) => {
 
     socket.on("close", () => {
         isClosed = true
+        sockets.delete(socket)
     })
 
     socket.on("error", (err) => {
@@ -125,12 +128,43 @@ const server = net.createServer((socket) => {
     })
 })
 
+const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true
+    const timer = setTimeout(() => {
+        console.warn("Shutdown timed out. Forcing process exit.");
+        process.exit(1);
+    }, 5000);
+    timer.unref();
+    server.close(() => {
+        try {
+            aofClose();
+            console.log("AOF synchronized and closed")
+            process.exitCode = 0;
+        } catch (err) {
+            console.log("AOF shutdown failed", err)
+            process.exitCode = 1;
+        }
+        clearTimeout(timer);
+    })
+    for (const socket of sockets) {
+        socket.destroy()
+    }
+}
+
+process.on("SIGINT", shutdown)
+process.on("SIGTERM", shutdown)
+
 if (require.main === module) {
-    init()
+    init({ policy: "always" })
     replay(executeCommand)
+    console.log(process.pid)
     server.listen(PORT, "0.0.0.0", () => {
         console.log("Listening to port 6379")
     })
 }
+
+
+
 
 module.exports = server
