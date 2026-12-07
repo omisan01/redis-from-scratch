@@ -38,8 +38,8 @@ const init = ({ customPath, policy = "always" } = {}) => {
                 if (fd !== fileDescriptor) return;
                 if (e) {
                     dirty = true;
-                    persistenceError = e;
-                    console.error("AOF fsync failed:", e);
+                    persistenceError = createAofError("AOF fsync failed", e);
+                    console.error("AOF fsync failed:", persistenceError);
                     return;
 
                 }
@@ -57,29 +57,33 @@ const encode = (args) => {
 }
 
 const append = (args) => {
-    if (persistenceError) {
-        throw new Error("AOF persistence is unhealthy", {
-            cause: persistenceError
-        });
-    }
-    if (fileDescriptor === null) throw new Error("Aof not initialized")
-    let offset = 0;
-    const buffer = encode(args)
-    while (true) {
-        const written = fs.writeSync(fileDescriptor, buffer, offset)
-        if (written === 0) throw new Error("Write failure")
+    try {
+        if (persistenceError) {
+            throw new Error("AOF persistence is unhealthy", {
+                cause: persistenceError
+            });
+        }
+        if (fileDescriptor === null) throw new Error("Aof not initialized")
+        let offset = 0;
+        const buffer = encode(args)
+        while (true) {
+            const written = fs.writeSync(fileDescriptor, buffer, offset)
+            if (written === 0) throw new Error("Write failure")
 
-        offset += written
-        if (offset === buffer.length) break
-    }
-    if (fsyncPolicy === "everysec") {
-        dirty = true
-    }
-    if (fsyncPolicy === "always") {
-        fs.fsyncSync(fileDescriptor)
-    }
+            offset += written
+            if (offset === buffer.length) break
+        }
+        if (fsyncPolicy === "everysec") {
+            dirty = true
+        }
+        if (fsyncPolicy === "always") {
+            fs.fsyncSync(fileDescriptor)
+        }
+    } catch (err) {
+        if (err.code === "AOF_FAILURE") throw err;
 
-
+        throw createAofError("AOF append failed", err);
+    }
 }
 
 const saveDiscardedTail = (tail, offset) => {
@@ -154,6 +158,12 @@ const close = () => {
     fs.closeSync(fileDescriptor)
     fileDescriptor = null
 }
+
+const createAofError = (message, cause) => {
+    const error = new Error(message, { cause });
+    error.code = "AOF_FAILURE";
+    return error;
+};
 
 
 module.exports = { init, append, encode, close, replay }

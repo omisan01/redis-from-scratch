@@ -11,6 +11,14 @@ const ttlHandler = require("./ttl")
 const pttlHandler = require("./pttl")
 const pexpireHandler = require("./pexpire")
 const persistHandler = require("./persist")
+const lpushHandler = require("./lpush")
+const rpushHandler = require("./rpush")
+const lpopHandler = require("./lpop")
+const rpopHandler = require("./rpop")
+const llenHandler = require("./llen")
+const lrangeHandler = require("./lrange")
+const blockingCommands = require("./blocking")
+
 const store = require("../store");
 
 
@@ -171,7 +179,39 @@ const commands = {
             if (response.value === 0) return null;
             return args
         }
-    }
+    },
+    LPUSH: {
+        handler: lpushHandler,
+        arity: [2, Infinity],
+        write: true,
+        wakes: true,
+
+    },
+    RPUSH: {
+        handler: rpushHandler,
+        arity: [2, Infinity],
+        write: true,
+        wakes: true,
+    },
+    LPOP: {
+        handler: lpopHandler,
+        arity: [1, 1],
+        write: true,
+    },
+    RPOP: {
+        handler: rpopHandler,
+        arity: [1, 1],
+        write: true,
+    },
+    LLEN: {
+        handler: llenHandler,
+        arity: [1, 1]
+    },
+    LRANGE: {
+        handler: lrangeHandler,
+        arity: [3, 3]
+    },
+    ...blockingCommands
 }
 
 module.exports = commands

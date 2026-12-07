@@ -1,3 +1,4 @@
+const Deque = require("./deque");
 const data = new Map();
 const expiring = new Set()
 
@@ -5,7 +6,7 @@ const BUDGET_MS = 25;
 const SAMPLE_SIZE = 20;
 const REPEAT_THRESHOLD = 0.25;
 
-const set = (key, value, expiry = null) => {
+const set = (key, value, expiry = null, type = "string") => {
     let expiresAt = null;
     if (expiry) {
         if (expiry.unit === "ex") {
@@ -23,10 +24,11 @@ const set = (key, value, expiry = null) => {
     }
 
     const valueObject = {
-        type: "string",
+        type,
         value,
         expiresAt: expiresAt
     }
+
     data.set(key, valueObject)
     if (expiresAt !== null) {
         expiring.add(key)
@@ -57,7 +59,7 @@ const keys = () => {
 }
 
 const dbSize = () => {
-    return data.size
+    return keys().length
 }
 
 const getValidEntry = (key) => {
@@ -126,6 +128,90 @@ const persist = (key) => {
     return 1
 }
 
+// LISTS
+const wrongTypeError = () => {
+    const error = new Error(
+        "WRONGTYPE Operation against a key holding the wrong kind of value"
+    );
+    error.code = "WRONGTYPE";
+    return error;
+};
+
+const assertList = (entry) => {
+    if (entry.type !== "list") throw wrongTypeError();
+    return entry.value;
+}
+
+const getString = (key) => {
+    const entry = getValidEntry(key);
+    if (!entry) return null;
+    if (entry.type !== "string") throw wrongTypeError();
+    return entry;
+};
+
+const validateListValues = (values) => {
+    if (!values.every(Buffer.isBuffer)) {
+        throw new TypeError("List values must be Buffers");
+    }
+};
+
+const getOrCreateList = (key) => {
+    const entry = getValidEntry(key);
+    if (entry) return assertList(entry);
+
+    const deque = new Deque();
+    set(key, deque, null, "list");
+    return deque;
+};
+
+const pushList = (key, values, end) => {
+    if (values.length === 0) {
+        throw new Error("ERR wrong number of arguments");
+    }
+    validateListValues(values);
+
+    const deque = getOrCreateList(key);
+
+    for (const value of values) {
+        if (end === "front") deque.pushFront(value);
+        else deque.pushBack(value);
+    }
+
+    return deque.length;
+};
+
+const lpush = (key, ...values) => pushList(key, values, "front");
+const rpush = (key, ...values) => pushList(key, values, "back");
+
+const popList = (key, end) => {
+    const entry = getValidEntry(key);
+    if (!entry) return null;
+
+    const deque = assertList(entry);
+    const value = end === "front" ? deque.popFront() : deque.popBack();
+
+    if (deque.length === 0) {
+        del(key);
+    }
+
+    return value;
+};
+
+const lpop = (key) => popList(key, "front");
+const rpop = (key) => popList(key, "back");
+
+const llen = (key) => {
+    const entry = getValidEntry(key);
+    if (!entry) return 0;
+    return assertList(entry).length;
+};
+
+const lrange = (key, start, stop) => {
+    const entry = getValidEntry(key);
+    if (!entry) return [];
+    return assertList(entry).range(start, stop);
+};
+
 let iterator = expiring.values();
 
 const activeExpireCycle = () => {
@@ -160,7 +246,7 @@ activeExpireTimer.unref()
 module.exports = {
     set, get, del, exists, keys, dbSize, getValidEntry, expire, ttl, persist, pexpire, pttl, getRawSize: () => data.size,
     getActiveExpireSize: () => expiring.size,
-    activeExpireCycle, pexpireAt
+    activeExpireCycle, pexpireAt, lpush, rpush, lpop, rpop, llen, lrange, getString
 }
 
 

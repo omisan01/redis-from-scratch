@@ -144,6 +144,10 @@ const encodeResp = (type, value) => {
             val = Buffer.from("$-1\r\n");
             break;
 
+        case "nullArray":
+            val = Buffer.from("*-1\r\n");
+            break;
+
         case "error":
             val = Buffer.from(`-${value}\r\n`)
             break
