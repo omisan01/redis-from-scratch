@@ -18,6 +18,7 @@ const rpopHandler = require("./rpop")
 const llenHandler = require("./llen")
 const lrangeHandler = require("./lrange")
 const blockingCommands = require("./blocking")
+const pubSubCommands = require("./pubsub")
 
 const store = require("../store");
 
@@ -211,7 +212,8 @@ const commands = {
         handler: lrangeHandler,
         arity: [3, 3]
     },
-    ...blockingCommands
+    ...blockingCommands,
+    ...pubSubCommands
 }
 
 module.exports = commands

@@ -3,14 +3,20 @@ const { parseResp, encodeResp } = require("./resp")
 const commands = require("./commands/index");
 const { init, append, replay, close: aofClose } = require("./persistence/aof");
 const { registerWaiter, serveKey } = require("./waiter-manager");
+const { unsubscribeAll } = require("./pubsub");
 
 const PORT = 6379
 const sockets = new Set();
 let shuttingDown = false;
+let nextClientId = 1;
 
 const NIL_REPLY = { type: "nullArray", value: null };
+const SUBSCRIBER_MODE_COMMANDS = new Set(["SUBSCRIBE", "UNSUBSCRIBE", "PING"])
+const HARD_LIMIT_BYTES = 32 * 1024 * 1024;
+const SOFT_LIMIT_BYTES = 8 * 1024 * 1024;
+const SOFT_LIMIT_MS = 60 * 1000;
 
-const executeCommand = (args, isReplay = false) => {
+const executeCommand = (args, isReplay = false, client = null) => {
     if (args.length === 0) return {
         type: "error",
         value: "empty command"
@@ -32,10 +38,17 @@ const executeCommand = (args, isReplay = false) => {
         }
     }
 
+    if (client && client.subscriptions.size > 0 && !SUBSCRIBER_MODE_COMMANDS.has(commandName)) {
+        return {
+            type: "error",
+            value: `Can't execute '${commandName.toLowerCase()}' : only SUBSCRIBE / UNSUBSCRIBE / PING are allowed`
+        }
+    }
+
     let response;
 
     try {
-        response = command.handler(commandArgs);
+        response = command.handler(commandArgs, client);
     } catch (err) {
         if (err.code === "WRONGTYPE") {
             return {
@@ -84,11 +97,15 @@ const popForWaiter = (key, side) => {
 };
 
 const wakeWaiters = (args) => {
-    const commandName = args[0].toString("ascii").toUpperCase();
-    const command = commands[commandName];
-    if (!command || !command.wakes) return;
-    const key = args[1].toString("utf8");
-    serveKey(key, popForWaiter);
+    try {
+        const commandName = args[0].toString("ascii").toUpperCase();
+        const command = commands[commandName];
+        if (!command?.wakes) return;
+        const key = args[1].toString();
+        serveKey(key, popForWaiter);
+    } catch (err) {
+        console.error("Failed to wake blocked clients:", err);
+    }
 };
 
 const server = net.createServer((socket) => {
@@ -97,6 +114,53 @@ const server = net.createServer((socket) => {
     let isProcessing = false;
     let isClosed = false;
     let currentWait = null;
+
+    const dropClient = (reason, pending) => {
+        console.warn(`Disconnecting slow client ${client.id}: ${reason} (${pending} bytes pending)`);
+        isClosed = true;
+        socket.destroy();
+    }
+
+    const client = {
+        id: nextClientId++,
+        subscriptions: new Set(),
+        softLimitExceededAt: null,
+        softLimitTimer: null,
+        write: (buffer) => {
+            if (socket.destroyed) return;
+            socket.write(buffer)
+            const pending = socket.writableLength;
+
+            if (pending > HARD_LIMIT_BYTES) {
+                dropClient("hard limit bytes exceeded", pending)
+                return
+            }
+
+            if (pending > SOFT_LIMIT_BYTES) {
+                const now = Date.now();
+                if (client.softLimitExceededAt === null) {
+                    client.softLimitExceededAt = now
+                    client.softLimitTimer = setTimeout(() => {
+                        const currentPending = socket.writableLength;
+
+                        if (currentPending > SOFT_LIMIT_BYTES) {
+                            dropClient("soft output limit exceeded for too long", currentPending);
+                        } else {
+                            client.softLimitExceededAt = null;
+                            client.softLimitTimer = null;
+                        }
+                    }, SOFT_LIMIT_MS);
+                    client.softLimitTimer.unref();
+                }
+            } else {
+                client.softLimitExceededAt = null
+                if (client.softLimitTimer) {
+                    clearTimeout(client.softLimitTimer);
+                    client.softLimitTimer = null;
+                }
+            }
+        }
+    }
 
     socket.on("data", (data) => {
         if (isClosed) return;
@@ -151,15 +215,16 @@ const server = net.createServer((socket) => {
                 incomingBuffer = incomingBuffer.subarray(parsedReqRes.bytesConsumed);
 
                 try {
-                    let response = await executeCommand(parsedReqRes.args);
+                    let response = executeCommand(parsedReqRes.args, false, client);
 
                     if (response.type === "block") {
                         response = await blockForPop(response);
 
                         if (isClosed) return;
                     }
-
-                    if (response.type === "error") {
+                    if (response.type === "handled") {
+                        // command already wrote its reply
+                    } else if (response.type === "error") {
                         sendError(`ERR ${response.value}`, false)
                     } else {
                         sendSuccessfulResp(response)
@@ -206,11 +271,16 @@ const server = net.createServer((socket) => {
 
 
     socket.on("close", () => {
+        if (client.softLimitTimer) {
+            clearTimeout(client.softLimitTimer);
+            client.softLimitTimer = null;
+        }
         isClosed = true
         if (currentWait) {
             currentWait.cancel();
             currentWait = null
         }
+        unsubscribeAll(client);
         sockets.delete(socket)
     })
 
@@ -233,7 +303,7 @@ const shutdown = (exitCode = 0) => {
             console.log("AOF synchronized and closed")
         } catch (err) {
             console.log("AOF shutdown failed", err)
-            process.exitCode = 1;
+            process.exitCode = exitCode;
         }
         clearTimeout(timer);
     })
@@ -246,7 +316,7 @@ process.on("SIGINT", shutdown)
 process.on("SIGTERM", shutdown)
 
 if (require.main === module) {
-    init({ policy: "always" })
+    init({ policy: "everysec" })
     replay(executeCommand)
     console.log(process.pid)
     server.listen(PORT, "0.0.0.0", () => {
